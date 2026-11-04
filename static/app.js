@@ -4,8 +4,8 @@ document.addEventListener('DOMContentLoaded', () => {
     tg.ready();
     tg.expand();
     try {
-      tg.setHeaderColor?.('#07080b');
-      tg.setBackgroundColor?.('#07080b');
+      tg.setHeaderColor?.('#111514');
+      tg.setBackgroundColor?.('#111514');
     } catch (e) {
       // Ignore
     }
@@ -29,6 +29,10 @@ document.addEventListener('DOMContentLoaded', () => {
   let statusData = null;
   let activeDay = 'Monday';
   let searchQuery = '';
+
+  let listKey = '';
+  let refreshing = false;
+  let drawerTrigger = null;
 
   // Elements
   const currentDateBadge = document.getElementById('currentDateBadge');
@@ -82,13 +86,37 @@ document.addEventListener('DOMContentLoaded', () => {
     return h * 60 + m;
   }
 
+  function shortName(name) {
+    return name.split(' / ').map(part => {
+      const match = part.match(/\(([^)]+)\)/);
+      const label = match ? match[1] : part.replace(/^РО [\d.]+\.?\s*/, '');
+      return label + (part.includes('[числ]') ? ' · числ.' : part.includes('[знам]') ? ' · знам.' : '');
+    }).join(' / ');
+  }
+
+  function pairCount(n) {
+    const word = n % 100 >= 11 && n % 100 <= 14 ? 'пар' : n % 10 === 1 ? 'пара' : n % 10 >= 2 && n % 10 <= 4 ? 'пары' : 'пар';
+    return `${n} ${word}`;
+  }
+
+  async function getJSON(url) {
+    const response = await fetch(url, { signal: AbortSignal.timeout(10000) });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return response.json();
+  }
+
+  function updateDate() {
+    currentDateBadge.textContent = `${statusData.day_ru} · ${statusData.date_str}`;
+    markTodayTab(statusData.day_name);
+  }
+
   // Fetch Data
   async function loadData() {
     try {
       const [schedRes, bellsRes, statusRes] = await Promise.all([
-        fetch('/api/schedule').then(r => r.json()),
-        fetch('/api/bells').then(r => r.json()),
-        fetch('/api/status').then(r => r.json())
+        getJSON('/api/schedule'),
+        getJSON('/api/bells').catch(() => ({ bells: [] })),
+        getJSON('/api/status')
       ]);
 
       scheduleData = schedRes;
@@ -96,7 +124,7 @@ document.addEventListener('DOMContentLoaded', () => {
       statusData = statusRes;
 
       if (statusData) {
-        currentDateBadge.textContent = `${statusData.day_ru} // ${statusData.date_str}`;
+        updateDate();
         liveClock.textContent = statusData.time_str;
 
         markTodayTab(statusData.day_name);
@@ -114,6 +142,9 @@ document.addEventListener('DOMContentLoaded', () => {
       renderDrawerBells();
     } catch (err) {
       console.error('Error loading schedule:', err);
+      liveStatusText.textContent = 'Нет связи';
+      liveHeroContent.innerHTML = '<div class="hero-subject-name">Не удалось загрузить расписание</div>';
+      document.getElementById('survivalMeter').hidden = true;
       lessonsList.innerHTML = `
         <div class="empty-box">
           <div class="empty-box-title">СБОЙ СИНХРОНИЗАЦИИ</div>
@@ -132,106 +163,62 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function renderHero() {
     if (!statusData) return;
-
     liveClock.textContent = statusData.time_str;
     liveHeroCard.className = 'bento-hero';
-
     const lessons = scheduleData?.days[statusData.day_name] || [];
-    const totalPairs = lessons.length;
-    let completedCount = 0;
-
+    const nowMin = toMinutes(statusData.time_str);
+    const completed = lessons.filter(l => toMinutes(l.end) <= nowMin).length;
     const cur = statusData.current_lesson;
-    const nextL = statusData.next_lesson;
+    const next = statusData.next_lesson;
+    const meter = document.getElementById('survivalMeter');
+    meter.hidden = lessons.length === 0;
 
-    if (statusData.is_weekend) {
-      liveStatusText.textContent = 'ВЫХОДНОЙ';
-      liveHeroContent.innerHTML = `
-        <div class="hero-subject-name">Занятий нет. Полный релакс.</div>
-        <div class="hero-chips-row">
-          <span class="mono-chip">✦ WEEKEND VIBES</span>
-        </div>
-      `;
-      survivalVal.textContent = '0 / 0 ПАР';
-      survivalTrack.innerHTML = '';
-      return;
-    }
-
-    // Determine day progress
-    if (statusData.time_str) {
-      const nowMin = toMinutes(statusData.time_str);
-      lessons.forEach(l => {
-        if (toMinutes(l.end) < nowMin) completedCount++;
-      });
-    }
+    const room = lesson => lesson.room && lesson.room !== '—'
+      ? `<span class="mono-chip room-chip">${ICONS.pin} ${escapeHtml(lesson.room)}</span>`
+      : '<span class="mono-chip">Кабинет не указан</span>';
+    const teacher = lesson => `<span class="mono-chip">${ICONS.user} ${escapeHtml(lesson.teacher)}</span>`;
+    const heading = text => `<div class="hero-subject-name">${text}</div>`;
+    const lessonName = lesson => `${lesson.num ? lesson.num + ' пара · ' : ''}${escapeHtml(shortName(lesson.name))}`;
 
     if (cur) {
       liveHeroCard.classList.add('is-live');
-      liveStatusText.textContent = 'LIVE // ИДЕТ ПАРА';
-
-      const totalDuration = toMinutes(cur.end) - toMinutes(cur.start);
-      const elapsed = totalDuration - cur.left;
-      const progressPercent = Math.min(100, Math.max(0, Math.round((elapsed / totalDuration) * 100)));
-
-      const roomChip = (cur.room && cur.room !== '—')
-        ? `<span class="mono-chip room-chip">${ICONS.pin} ${escapeHtml(cur.room)}</span>`
-        : `<span class="mono-chip room-chip muted">${ICONS.pin} КАБИНЕТ НЕ УКАЗАН</span>`;
-      const numLabel = cur.num ? `${cur.num} ПАРА · ` : '';
-
-      liveHeroContent.innerHTML = `
-        <div class="hero-subject-name">${numLabel}${escapeHtml(cur.name)}</div>
-        <div class="hero-chips-row">
-          <span class="mono-chip">${ICONS.user} ${escapeHtml(cur.teacher)}</span>
-          ${roomChip}
-          <span class="mono-chip timer-chip">${ICONS.clock} ОСТАЛОСЬ ${cur.left} МИН</span>
+      liveStatusText.textContent = 'Сегодня · идёт пара';
+      const duration = toMinutes(cur.end) - toMinutes(cur.start);
+      const percent = duration > 0 ? Math.min(100, Math.max(0, Math.round(100 * cur.elapsed / duration))) : 0;
+      liveHeroContent.innerHTML = heading(lessonName(cur)) + `
+        <div class="hero-chips-row">${teacher(cur)}${room(cur)}
+          <span class="mono-chip timer-chip">${ICONS.clock} Ещё ${cur.left} мин</span>
         </div>
-        <div class="hero-progress-line">
-          <div class="hero-progress-fill" style="width: ${progressPercent}%"></div>
-        </div>
-      `;
-    } else if (nextL) {
-      liveHeroCard.classList.add('is-upcoming');
-      const shiftName = statusData.shift?.name || '';
-      if (nextL.starts_in > 90) {
-        liveStatusText.textContent = shiftName ? `${shiftName.toUpperCase()} // СТАРТ В ${nextL.start}` : `СТАРТ В ${nextL.start}`;
+        <div class="hero-progress-line" role="progressbar" aria-label="Прогресс пары" aria-valuenow="${percent}" aria-valuemin="0" aria-valuemax="100">
+          <div class="hero-progress-fill" style="width:${percent}%"></div>
+        </div>`;
+    } else if (next) {
+      const minutes = next.starts_in ?? next.until;
+      if (completed > 0) {
+        liveHeroCard.classList.add('is-break');
+        liveStatusText.textContent = 'Сегодня · перемена';
+        liveHeroContent.innerHTML = heading(`Ещё ${minutes} мин`) + `
+          <p class="hero-next">Далее · ${lessonName(next)}</p>
+          <div class="hero-chips-row">${room(next)}<span class="mono-chip">${ICONS.clock} В ${next.start}</span></div>`;
       } else {
-        liveStatusText.textContent = `СКОРО ПАРА // ЧЕРЕЗ ${nextL.starts_in}М`;
+        liveHeroCard.classList.add('is-upcoming');
+        liveStatusText.textContent = 'Сегодня · до занятий';
+        const hours = Math.floor(minutes / 60);
+        const countdown = hours ? `${hours} ч${minutes % 60 ? ' ' + minutes % 60 + ' мин' : ''}` : `${minutes} мин`;
+        liveHeroContent.innerHTML = heading(`Начало в ${next.start}`) + `
+          <p class="hero-next">${lessonName(next)}</p>
+          <div class="hero-chips-row">${room(next)}<span class="mono-chip">${ICONS.clock} Через ${countdown}</span></div>`;
       }
-
-      const roomChip = (nextL.room && nextL.room !== '—')
-        ? `<span class="mono-chip room-chip">${ICONS.pin} ${escapeHtml(nextL.room)}</span>`
-        : `<span class="mono-chip room-chip muted">${ICONS.pin} КАБИНЕТ НЕ УКАЗАН</span>`;
-      const numLabel = nextL.num ? `${nextL.num} ПАРА · ` : '';
-      const shiftChip = statusData.shift?.label
-        ? `<span class="mono-chip">✦ ${escapeHtml(statusData.shift.label.toUpperCase())}</span>`
-        : '';
-
-      liveHeroContent.innerHTML = `
-        <div class="hero-subject-name">Следующая: ${numLabel}${escapeHtml(nextL.name)}</div>
-        <div class="hero-chips-row">
-          ${shiftChip}
-          <span class="mono-chip">${ICONS.clock} СТАРТ В ${nextL.start}</span>
-          ${roomChip}
-          <span class="mono-chip">${ICONS.user} ${escapeHtml(nextL.teacher)}</span>
-        </div>
-      `;
     } else {
-      liveStatusText.textContent = 'ФИНИШ';
-      liveHeroContent.innerHTML = `
-        <div class="hero-subject-name">На сегодня все пары завершены</div>
-        <div class="hero-chips-row">
-          <span class="mono-chip">✦ СВОБОДЕН</span>
-        </div>
-      `;
-      completedCount = totalPairs;
+      liveHeroCard.classList.add('is-rest');
+      liveStatusText.textContent = statusData.is_weekend ? 'Сегодня · выходной' : lessons.length ? 'Сегодня · после занятий' : 'Сегодня · без занятий';
+      liveHeroContent.innerHTML = heading(lessons.length ? 'На сегодня всё' : 'Можно отдохнуть') +
+        `<p class="hero-next">${lessons.length ? 'Занятия закончились в ' + escapeHtml(lessons[lessons.length - 1].end) : 'Пар в расписании нет'}</p>`;
     }
-
-    // Render survival blocks
-    survivalVal.textContent = `${completedCount} / ${totalPairs} ПАР`;
-    survivalTrack.innerHTML = Array.from({ length: totalPairs }, (_, i) => {
-      let cls = 'survival-block';
-      if (cur && i === completedCount) cls += ' current';
-      else if (i < completedCount) cls += ' completed';
-      return `<div class="${cls}"></div>`;
+    survivalVal.textContent = `${completed} / ${lessons.length}`;
+    survivalTrack.innerHTML = lessons.map((lesson, i) => {
+      const cls = cur && lesson.start === cur.start ? ' current' : i < completed ? ' completed' : '';
+      return `<div class="survival-block${cls}"></div>`;
     }).join('');
   }
 
@@ -240,16 +227,20 @@ document.addEventListener('DOMContentLoaded', () => {
       const day = tab.dataset.day;
       const isActive = day === activeDay;
       tab.classList.toggle('active', isActive);
+      tab.setAttribute('aria-pressed', String(isActive));
     });
   }
 
   function renderLessons() {
     if (!scheduleData) return;
 
+    const key = JSON.stringify([activeDay, searchQuery, statusData?.date_str, statusData?.current_lesson?.start, statusData?.time_str && (scheduleData.days[activeDay] || []).filter(l => toMinutes(l.end) <= toMinutes(statusData.time_str)).length]);
+    if (key === listKey) return;
+    listKey = key;
     const dayRu = scheduleData.days_ru[activeDay] || activeDay;
     const shift = scheduleData?.shifts?.[activeDay];
-    const shiftBadge = shift?.label ? ` · ${shift.label.toUpperCase()}` : '';
-    selectedDayName.textContent = `${dayRu.toUpperCase()}${shiftBadge}`;
+    const shiftBadge = shift?.name && shift.shift ? ` · ${shift.name}` : '';
+    selectedDayName.textContent = `${dayRu}${shiftBadge}`;
 
     const lessons = scheduleData.days[activeDay] || [];
     const filtered = lessons.filter(item => {
@@ -262,7 +253,7 @@ document.addEventListener('DOMContentLoaded', () => {
       );
     });
 
-    lessonsCountBadge.textContent = `${filtered.length} ПАР`;
+    lessonsCountBadge.textContent = pairCount(filtered.length);
 
     if (filtered.length === 0) {
       lessonsList.innerHTML = `
@@ -278,7 +269,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const currentLesson = isToday ? statusData.current_lesson : null;
 
     lessonsList.innerHTML = filtered.map((lesson, idx) => {
-      const pairNumber = lesson.num || (idx + 1);
+      const pairNumber = lesson.num || (lessons.indexOf(lesson) + 1);
       const isCurrent = currentLesson && currentLesson.name === lesson.name && currentLesson.start === lesson.start;
       const roomBadge = (lesson.room && lesson.room !== '—')
         ? `<span class="room-tag">${ICONS.pin} ${escapeHtml(lesson.room)}</span>`
@@ -286,18 +277,15 @@ document.addEventListener('DOMContentLoaded', () => {
       const subjectIcon = getSubjectIcon(lesson.name);
 
       return `
-        <article class="timeline-card ${isCurrent ? 'is-current' : ''}">
+        <article class="timeline-card ${isCurrent ? 'is-current' : isToday && toMinutes(lesson.end) <= toMinutes(statusData.time_str) ? 'is-past' : ''}">
+          <div class="lesson-time">${lesson.start}<span>${lesson.end}</span></div>
+          <div class="lesson-body">
           <div class="card-meta-line">
-            <span class="time-badge">
-              ${ICONS.clock} ${lesson.start} – ${lesson.end}
-            </span>
-            ${isCurrent ? '<span class="current-live-tag">LIVE // СЕЙЧАС</span>' : `<span class="pair-index-badge">ПАРА ${pairNumber < 10 ? '0' + pairNumber : pairNumber}</span>`}
+            <span class="pair-index-badge">${pairNumber} пара</span>
+            ${isCurrent ? '<span class="current-live-tag">Сейчас</span>' : ''}
           </div>
           <div class="card-subject-row">
-            <div class="category-icon-box">
-              ${subjectIcon}
-            </div>
-            <div class="card-subject-title">${escapeHtml(lesson.name)}</div>
+            <details class="subject-details"><summary class="card-subject-title">${escapeHtml(shortName(lesson.name))}</summary><p class="subject-full">${escapeHtml(lesson.name)}</p></details>
           </div>
           <div class="card-bottom-chips">
             <span class="teacher-chip">
@@ -305,13 +293,14 @@ document.addEventListener('DOMContentLoaded', () => {
             </span>
             ${roomBadge}
           </div>
+          </div>
         </article>
       `;
     }).join('');
   }
 
   function renderDrawerBells() {
-    if (!bellsData.length) return;
+    if (!bellsData.length) { drawerBellsList.textContent = 'Звонки не загрузились'; return; }
     drawerBellsList.innerHTML = bellsData.map(b => `
       <div class="bell-row-chip">
         <span class="b-name">${escapeHtml(b.name)}</span>
@@ -320,8 +309,16 @@ document.addEventListener('DOMContentLoaded', () => {
     `).join('');
   }
 
-  function openDrawer() {
+  function openDrawer(event) {
+    const bellsOnly = event?.currentTarget === quickBellsBtn;
+    drawerBackdrop.dataset.mode = bellsOnly ? 'bells' : 'menu';
+    document.querySelector('.drawer-title').textContent = bellsOnly ? 'Звонки' : 'Меню';
+    document.getElementById('drawerPanel').setAttribute('aria-label', bellsOnly ? 'Звонки' : 'Меню');
+    drawerTrigger = document.activeElement;
+    document.querySelector('.app-container').inert = true;
     drawerBackdrop.classList.remove('hidden');
+    document.body.style.overflow = 'hidden';
+    closeDrawerBtn.focus();
     triggerHaptic('light');
     if (tg?.BackButton) {
       tg.BackButton.show();
@@ -331,6 +328,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function closeDrawer() {
     drawerBackdrop.classList.add('hidden');
+    document.body.style.overflow = '';
+    document.querySelector('.app-container').inert = false;
+    drawerTrigger?.focus();
     triggerHaptic('light');
     if (tg?.BackButton) {
       tg.BackButton.hide();
@@ -382,19 +382,29 @@ document.addEventListener('DOMContentLoaded', () => {
     if (e.target === drawerBackdrop) closeDrawer();
   });
 
-  // Auto-refresh clock & status
-  setInterval(async () => {
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && !drawerBackdrop.classList.contains('hidden')) closeDrawer();
+  });
+
+  async function refreshStatus() {
+    if (document.hidden || refreshing) return;
+    refreshing = true;
     try {
-      const statusRes = await fetch('/api/status').then(r => r.json());
-      statusData = statusRes;
+      if (!scheduleData) { await loadData(); return; }
+      statusData = await getJSON('/api/status');
+      updateDate();
       renderHero();
-      if (statusData.day_name === activeDay) {
-        renderLessons();
-      }
+      renderLessons();
     } catch (e) {
-      // Background silent
+      currentDateBadge.textContent = 'Нет связи · данные могут устареть';
+    } finally {
+      refreshing = false;
     }
-  }, 25000);
+  }
+  setInterval(refreshStatus, 25000);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) refreshStatus();
+  });
 
   // Initial load
   loadData();

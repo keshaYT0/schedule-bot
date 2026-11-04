@@ -111,7 +111,7 @@ def current_lesson(day_name: str, current_minutes: int) -> dict | None:
     for lesson in SCHEDULE.get(day_name, []):
         start = _to_minutes(lesson["start"])
         end = _to_minutes(lesson["end"])
-        if start <= current_minutes <= end:
+        if start <= current_minutes < end:
             elapsed = current_minutes - start
             total = end - start
             i = get_lesson_num(lesson["start"])
