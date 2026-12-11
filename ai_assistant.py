@@ -143,7 +143,12 @@ async def ask_ai(user_id: int, user_prompt: str) -> str:
     messages.append({"role": "user", "content": user_prompt})
 
     # Primary models available on Groq
-    models = ["qwen/qwen3.8-27b", "openai/gpt-oss-120b", "openai/gpt-oss-20b", "groq/compound"]
+    models = [
+        "llama-3.3-70b-versatile",
+        "openai/gpt-oss-120b",
+        "qwen/qwen3.8-27b",
+        "openai/gpt-oss-20b",
+    ]
     last_error = None
 
     import re
@@ -154,7 +159,7 @@ async def ask_ai(user_id: int, user_prompt: str) -> str:
                 model=model,
                 messages=messages,
                 temperature=0.6,
-                max_tokens=800,
+                max_tokens=2048,
             )
             raw_answer = response.choices[0].message.content or ""
             # Strip any internal <think>...</think> reasoning blocks
